@@ -1,0 +1,247 @@
+<#
+.SYNOPSIS
+  Builds the 32-bit and 64-bit ExifTool Windows packages (ZIP + Inno Setup installer)
+  and publishes them as a GitHub release.
+
+.DESCRIPTION
+  Folders:
+    work\   temporary: downloaded upstream ZIP, unpacked trees, selftest logs. Cleaned up per run.
+    dist\   deliverables: package ZIPs, installers, exiftool_latest_version.txt.
+  Per architecture: unpack the upstream release, assemble the package, run the bundled
+  Perl selftest as a gate, build the ZIP and the installer, then delete the unpacked tree.
+  The unpacked tree is kept in work\ if anything fails, so it can be inspected.
+
+  Publishing uses the GitHub REST API directly (no gh CLI). It needs a fine-grained
+  personal access token limited to the one repository, with "Contents: Read and write",
+  in the user environment variable EXIFTOOL_RELEASE_TOKEN.
+
+  exiftool_latest_version.txt is only a pointer for a legacy web site, but not in the release
+
+.PARAMETER Repo
+  Target repository as owner/name, e.g. "obetz/exiftool-installer". Required unless -NoPublish.
+
+.PARAMETER ZipPath
+  Use this upstream source ZIP instead of downloading the latest tag.
+
+.PARAMETER NoPublish
+  Build only, never touch GitHub.
+
+.PARAMETER Force
+  Replace the assets of an existing release v<version> (the release is not recreated).
+#>
+[CmdletBinding()]
+param(
+    [string]$Repo,
+    [string]$ZipPath,
+    [switch]$NoPublish,
+    [switch]$Force
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference    = 'SilentlyContinue'
+
+$root  = $PSScriptRoot
+$work  = Join-Path $root 'work'     # temporary files
+$dist  = Join-Path $root 'dist'     # deliverables
+$7z    = 'C:\Program Files\7-Zip\7z.exe'
+$iscc  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' # todo check V7
+$etf   = 'exiftool_files'           # hard coded in the exiftool.exe launcher
+$api   = 'https://api.github.com'
+
+# files that are only in the GitHub archive, not in exiftool.org download
+$githubOnly = @(
+    'html\makernote_types.html', 'html\exiftool_pod.pdf', 'html\PhilHarveyInterview.pdf',
+    'html\ExifTool.pdf', 'html\models.html', 'html\sample_images.html', 'html\Shift.pdf',
+    'html\fix_corrupted_nef.html', 'html\examples.html', 'html\mistakes.html', 'html\dummies.html',
+    'MANIFEST', 'pp_build_exe.args', 'perl-Image-ExifTool.spec', 'validate', 'Makefile.PL',
+    'build_tag_lookup', 'META.json', 'META.yml'
+)
+
+function Invoke-Tool {
+    param([string]$Exe, [string[]]$Arguments)
+    & $Exe @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
+}
+
+function Invoke-GitHub {
+    param(
+        [string]$Method,
+        [string]$Uri,
+        $Body = $null,
+        [string]$InFile = $null
+    )
+    $p = @{
+        Method          = $Method
+        Uri             = $Uri
+        Headers         = @{ Authorization = "Bearer $script:token"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+        UseBasicParsing = $true
+    }
+    if ($null -ne $Body) { $p.Body = ($Body | ConvertTo-Json -Compress); $p.ContentType = 'application/json' }
+    if ($InFile)         { $p.InFile = $InFile; $p.ContentType = 'application/octet-stream' }
+    Invoke-RestMethod @p
+}
+
+# returns the release object for a tag, or $null if there is none
+function Get-Release {
+    param([string]$Tag)
+    try { Invoke-GitHub -Method GET -Uri "$api/repos/$Repo/releases/tags/$Tag" }
+    catch {
+        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return $null }
+        throw
+    }
+}
+
+function Build-Arch {
+    param([string]$arch)
+
+    $ident = "$ver`_$arch"                          # e.g. 13.50_64
+    $build = Join-Path $work "exiftool-$ident"      # the tree the ISS file packs (SourceDir)
+    $tmp   = Join-Path $work "etbtmp_$arch"
+    $pkg   = Join-Path $build $etf
+
+    Write-Host "`n=== Building $ident ==="
+    Remove-Item $build, $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    Invoke-Tool $7z @('x', '-y', $ZipPath, "-o$tmp")
+
+    New-Item -ItemType Directory -Path $build | Out-Null
+    Move-Item (Join-Path $tmp "exiftool-$ver") $pkg
+    Remove-Item $tmp -Recurse -Force
+
+    foreach ($f in $githubOnly) {
+        $p = Join-Path $pkg $f
+        if (Test-Path $p) { Remove-Item $p -Force } else { Write-Warning "not in upstream archive: $f" }
+    }
+    Move-Item (Join-Path $pkg 'windows_exiftool') (Join-Path $pkg 'exiftool.pl')
+
+    # add the Perl runtime and the selftest files (both archives contain exiftool_files\...)
+    Invoke-Tool $7z @('x', '-y', (Join-Path $root "perl-5.32.1.1_$arch`_for_ExifTool.zip"), "-o$build")
+    Invoke-Tool $7z @('x', '-y', (Join-Path $root 'Perl-5.32.1.1_selftest_files.zip'), "-o$build")
+
+    Copy-Item (Join-Path $root "ExifTool$arch.exe") (Join-Path $build 'ExifTool.exe')
+    Copy-Item (Join-Path $root 'readme_windows.txt') $pkg
+
+    # --- selftest gate: runs with the bundled perl, the one that ships ---
+    $log  = Join-Path $work "selftest_$arch.log"
+    $perl = Join-Path $pkg 'perl.exe'
+    Push-Location $pkg
+    try {
+        $ErrorActionPreference = 'Continue'   # perl writes to stderr; don't let that abort
+        $env:HARNESS_OPTIONS = 'j2'           # Test::Harness runs two test files at once (~50 s -> ~35 s)
+        & $perl selftest.pl 2>&1 | Tee-Object -FilePath $log | Out-Host
+        Remove-Item Env:HARNESS_OPTIONS -ErrorAction SilentlyContinue
+        $code = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+    } finally { Pop-Location }
+    if ($code -ne 0) {
+        throw "Selftest FAILED for $ident (exit code $code). Tree kept in '$pkg', log in '$log'."
+    }
+    Write-Host "Selftest passed ($ident)."
+
+    # --- package ---
+    $zipOut = Join-Path $dist "exiftool-$ident.zip"
+    Remove-Item $zipOut -Force -ErrorAction SilentlyContinue
+    Push-Location $work
+    try { Invoke-Tool $7z @('a', $zipOut, ".\exiftool-$ident\*") } finally { Pop-Location }
+
+    # /O overrides the OutputDir in the .iss; the .iss reads its SourceDir from work\
+    Invoke-Tool $iscc @((Join-Path $root 'ExifTool.iss'), "/DVersion=$ver", "/DArch=$arch", "/O$dist")
+    $installer = Join-Path $dist "ExifTool_install_$ident.exe"
+    if (-not (Test-Path $installer)) { throw "Installer not found: $installer" }
+
+    Remove-Item $build -Recurse -Force
+    Write-Host "Done: $zipOut"
+    Write-Host "Done: $installer"
+
+    [pscustomobject]@{ Arch = $arch; Zip = $zipOut; Installer = $installer }
+}
+
+# ---------------------------------------------------------------- main
+
+foreach ($tool in $7z, $iscc) {
+    if (-not (Test-Path $tool)) { throw "Required tool not found: $tool" }
+}
+
+$script:token = $env:EXIFTOOL_RELEASE_TOKEN
+if (-not $NoPublish) {
+    if (-not $Repo)  { throw 'Publishing needs -Repo owner/name (or use -NoPublish).' }
+    if (-not $token) { throw 'Set the user environment variable EXIFTOOL_RELEASE_TOKEN to a fine-grained token for this repository only (Contents: read and write).' }
+}
+
+New-Item -ItemType Directory -Force -Path $work, $dist | Out-Null
+
+if (-not $ZipPath) {
+    $tag = (Invoke-RestMethod "$api/repos/exiftool/exiftool/tags?per_page=1")[0].name
+    if ($tag -notmatch '^\d+\.\d+$') { throw "Unexpected tag name: $tag" }
+    $ZipPath = Join-Path $work "exiftool-$tag.zip"
+    if (-not (Test-Path $ZipPath)) {
+        Write-Host "Downloading ExifTool $tag ..."
+        Invoke-WebRequest "https://github.com/exiftool/exiftool/archive/refs/tags/$tag.zip" -OutFile $ZipPath -UseBasicParsing
+    }
+}
+
+# the version comes from the directory name inside the upstream archive
+$listing = (& $7z l $ZipPath | Out-String)
+$m = [regex]::Match($listing, 'exiftool-(\d+\.\d+)[\\/]')
+if (-not $m.Success) { throw "No exiftool-x.xx directory found in $ZipPath" }
+$ver = $m.Groups[1].Value
+Write-Host "Upstream ExifTool version: $ver"
+
+# is the release already there? (read-only check, only when we know the repo)
+$existingRelease = $null
+if ($Repo -and $token) { $existingRelease = Get-Release "v$ver" }
+if ($existingRelease -and -not $NoPublish -and -not $Force) {
+    Write-Host "Release v$ver already exists. Nothing to do (use -Force to replace its assets)."
+    exit 0
+}
+
+$results  = @()
+$failures = @()
+foreach ($arch in '32', '64') {
+    try { $results += Build-Arch $arch }
+    catch { $failures += "$arch-bit: $($_.Exception.Message)"; Write-Error $_ -ErrorAction Continue }
+}
+
+if ($failures.Count -gt 0) {
+    Write-Host "`nBUILD FAILED - nothing published:"
+    $failures | ForEach-Object { Write-Host "  $_" }
+    exit 1
+}
+
+# for the PmWiki site (not part of the release)
+$verFile = Join-Path $dist 'exiftool_latest_version.txt'
+Set-Content -Path $verFile -Value $ver -Encoding ASCII
+
+if ($NoPublish) {
+    Write-Host "`n-NoPublish: build complete, nothing published."
+    exit 0
+}
+
+$assets = @()
+foreach ($r in $results) { $assets += $r.Zip; $assets += $r.Installer }
+
+if ($existingRelease) {
+    # -Force: replace assets with the same name, keep the release itself
+    $rel = $existingRelease
+    $names = $assets | ForEach-Object { Split-Path -Leaf $_ }
+    $old = Invoke-GitHub -Method GET -Uri "$api/repos/$Repo/releases/$($rel.id)/assets"
+    foreach ($a in $old) {
+        if ($names -contains $a.name) {
+            Invoke-GitHub -Method DELETE -Uri "$api/repos/$Repo/releases/assets/$($a.id)"
+        }
+    }
+} else {
+    $rel = Invoke-GitHub -Method POST -Uri "$api/repos/$Repo/releases" -Body @{
+        tag_name = "v$ver"
+        name     = "ExifTool $ver"
+        body     = "Windows packages for ExifTool $ver (32 and 64 bit). Upstream: https://exiftool.org/"
+    }
+}
+
+$uploadBase = $rel.upload_url -replace '\{.*$', ''
+foreach ($f in $assets) {
+    $leaf = Split-Path -Leaf $f
+    Write-Host "Uploading $leaf"
+    Invoke-GitHub -Method POST -Uri ($uploadBase + '?name=' + [uri]::EscapeDataString($leaf)) -InFile $f | Out-Null
+}
+Write-Host "`nPublished v$ver to $Repo."
