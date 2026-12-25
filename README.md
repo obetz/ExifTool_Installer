@@ -9,29 +9,24 @@ for both **32-bit** and **64-bit** Windows. The build is automated by one script
 
 This repository contains only the build tooling. ExifTool itself is not modified, and the packages are not affiliated with Phil Harvey's distribution. The stripped-down Perl environment required to run ExifTool must be built separately. Information on this is available in https://oliverbetz.de/pages/Artikel/Portable-Perl-Applications and https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows and the ExifTool forum.
 
-## What's in a release
+## What's in a "release"
 
 Each release contains:
+* ExifTool_install_xx.yy_32.exe and ExifTool_install_xx.yy_64.exe installers
+* exiftool-xx.yy_32.zip and exiftool-xx.yy_64.zip  portable packages
 
-| File              | Content                                         |
-| ----------------- | ----------------------------------------------- |
-| ExifTool_install_ | installer, 32-bit package (runs on any Windows) |
-| ExifTool_install_ | installer, 64-bit package (64-bit Windows)      |
-| exiftool-         | portable 32-bit package                         |
-| exiftool-         | portable 64-bit package                         |
+Each package consists of ExifTool Perl sources, a stripped down Strawberry Perl runtime and a small launcher.
 
-GitHub also attaches automatic "Source code" archives to each release. They contain only the README and license files; the build scripts are not part of them.
+GitHub also attaches automatic "Source code" archives to each release. I could not suppress this, but excluded all files but README.md.
 
-The package is ExifTool, a bundled Strawberry Perl runtime and a small launcher. Licenses are in `readme_windows.txt`, which is shipped inside each package.
-
-## Building
+## Building (only if you want to build your own distribution)
 
 Requirements (Windows):
 
-- PowerShell 5.1 (included in Windows 10 and 11)
+- PowerShell
 - [7-Zip](https://www.7-zip.org/) in `C:\Program Files\7-Zip`
 - [Inno Setup 7](https://jrsoftware.org/isinfo.php) in `C:\Program Files\Inno Setup 7`
-- Internet access to `api.github.com` and `github.com` (the script downloads the latest ExifTool release)
+- Access to `api.github.com` and `github.com` (the script downloads the latest ExifTool release)
 
 The script will:
 
@@ -42,7 +37,7 @@ The script will:
 5. upload them as a new **draft** release, with the notes for this version taken from the 'Changes' file in the upstream ExifTool download
 
 Remarks
-* the upload requires a GitHub fine-grained personal access token in the EXIFTOOL_RELEASE_TOKEN environment variable
+* the upload requires a GitHub fine-grained personal access token (Contents: Read and write) in the EXIFTOOL_RELEASE_TOKEN environment variable
 * The draft is visible only to the repository owner, needs review and publish action
 
 The build folders:
@@ -66,8 +61,4 @@ The build folders:
 
 - ExifTool: see [exiftool.org](https://exiftool.org/).
 - Strawberry Perl: see the license archive in the Perl ZIP and [strawberryperl.com](https://strawberryperl.com/).
-- Launcher and build scripts: see `readme_windows.txt`.
-
-## Author
-
-Launcher, build scripts and installer: Oliver Betz, [oliverbetz.de](https://oliverbetz.de/pages/Artikel/ExifTool-for-Windows).
+- Launcher and build scripts: see [readme_windows.txt](readme_windows.txt).

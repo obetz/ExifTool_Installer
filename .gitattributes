@@ -1,9 +1,7 @@
 # Release archives: GitHub builds a "Source code (zip/tar.gz)" for every release
-# from the tagged commit with git archive. Only the README and the license files
-# are included there; build scripts and inputs stay out of those snapshots.
+# from the tagged commit. We suppress most files:
 * export-ignore
 README.md -export-ignore
-LICENSE* -export-ignore
 
 # Binaries must never be treated as text (no line-ending conversion, no diffs)
 *.exe binary
