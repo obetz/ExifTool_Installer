@@ -44,7 +44,7 @@ $root  = $PSScriptRoot
 $work  = Join-Path $root 'work'     # temporary files
 $dist  = Join-Path $root 'dist'     # deliverables
 $7z    = 'C:\Program Files\7-Zip\7z.exe'
-$iscc  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' # todo check V7
+$iscc  = 'C:\Program Files\Inno Setup 7\ISCC.exe'
 $etf   = 'exiftool_files'           # hard coded in the exiftool.exe launcher
 $api   = 'https://api.github.com'
 

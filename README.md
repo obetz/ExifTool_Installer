@@ -30,7 +30,7 @@ Requirements (Windows):
 
 - PowerShell 5.1 (included in Windows 10 and 11)
 - [7-Zip](https://www.7-zip.org/) in `C:\Program Files\7-Zip`
-- [Inno Setup 6](https://jrsoftware.org/isinfo.php) in `C:\Program Files (x86)\Inno Setup 6`
+- [Inno Setup 7](https://jrsoftware.org/isinfo.php) in `C:\Program Files\Inno Setup 7`
 - Internet access to `api.github.com` and `github.com` (the script downloads the latest ExifTool release)
 
 The script will:

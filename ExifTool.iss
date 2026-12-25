@@ -31,6 +31,7 @@ WizardStyle=modern
 ; 64-bit install mode: Setup runs natively, {autopf} is Program Files, registry is the native view.
 ; The 32-bit package keeps the 32-bit Setup and therefore installs on any Windows.
 #if Arch == "64"
+  SetupArchitecture=x64
   ArchitecturesAllowed=x64compatible
   ArchitecturesInstallIn64BitMode=x64compatible
 #endif
@@ -120,6 +121,7 @@ var
   P: Integer;
   regroot: Integer;
   regkey: String;
+  Len: Integer; // length of the entry plus its ';' separator, as stored
 begin
   if admin then begin
     regroot := HKEY_LOCAL_MACHINE;
@@ -130,11 +132,28 @@ begin
   end;
 
   Paths := ''; // if RegQueryStringValue fails, it doesn't clear the string
-  RegQueryStringValue(regroot, regkey, 'Path', Paths);
+  if not RegQueryStringValue(regroot, regkey, 'Path', Paths) then begin
+    // Value missing is fine (it gets created below); a read failure on an existing value is not:
+    // writing then would store only our entry and wipe the existing Path
+    if RegValueExists(regroot, regkey, 'Path') then begin
+      Log('ERROR: could not read PATH, leaving it unchanged');
+      Exit;
+    end;
+    Log('PATH value does not exist yet, creating it');
+  end;
+
+  // "C:\X\" and "C:\X" are the same entry; normalize our value (root paths keep their '\')
+  Path := RemoveBackslashUnlessRoot(Path);
 
   Log(Format('Try to add/strip entry [%s] as admin [%d]', [Path, admin]));
   Log(Format('PATH before is [%s]', [Paths]));
+  // match the entry as stored, or stored with a trailing backslash
+  Len := Length(Path) + 1;
   P := Pos(';' + Uppercase(Path) + ';', ';' + Uppercase(Paths) + ';');
+  if P = 0 then begin
+    P := Pos(';' + Uppercase(Path) + '\;', ';' + Uppercase(Paths) + ';');
+    Len := Length(Path) + 2;
+  end;
   if P > 1 then P := P - 1; // if our string is not the first entry
 
   // The Path value is REG_EXPAND_SZ on Windows; write it back as such so %VARIABLES% keep working
@@ -142,12 +161,14 @@ begin
     if Length(Paths) > 0 then Path := ';' + Path; // avoid leading ';' if path was empty
     Paths := Paths + Path;
     Log(Format('Path [%s] added to PATH => [%s]', [Path, Paths]));
-    RegWriteExpandStringValue(regroot, regkey, 'Path', Paths)
+    if not RegWriteExpandStringValue(regroot, regkey, 'Path', Paths) then
+      Log(Format('ERROR: could not write PATH to registry key [%s]', [regkey]));
   end;
   if (P > 0) and (remove) then begin
-    Delete(Paths, P, Length(Path) + 1);
+    Delete(Paths, P, Len);
     Log(Format('Path [%s] removed from PATH => [%s]', [Path, Paths]));
-    RegWriteExpandStringValue(regroot, regkey, 'Path', Paths)
+    if not RegWriteExpandStringValue(regroot, regkey, 'Path', Paths) then
+      Log(Format('ERROR: could not write PATH to registry key [%s]', [regkey]));
   end;
 end;
 
