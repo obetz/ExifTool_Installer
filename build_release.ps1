@@ -10,6 +10,8 @@
   Per architecture: unpack the upstream release, assemble the package, run the bundled
   Perl selftest as a gate, build the ZIP and the installer, then delete the unpacked tree.
   The unpacked tree is kept in work\ if anything fails, so it can be inspected.
+  Both architectures are built in parallel (one background job each, output in
+  work\build_32.log and work\build_64.log) unless -Sequential is given.
 
   Publishing uses the GitHub REST API directly (no gh CLI). It needs a fine-grained
   personal access token limited to the one repository, with "Contents: Read and write",
@@ -28,13 +30,18 @@
 
 .PARAMETER Force
   Replace the assets of an existing release v<version> (the release is not recreated).
+
+.PARAMETER Sequential
+  Build the 32-bit package first and then the 64-bit one, instead of both at the same time.
+  Useful for debugging, because the output is then not interleaved in the per-architecture logs.
 #>
 [CmdletBinding()]
 param(
     [string]$Repo,
     [string]$ZipPath,
     [switch]$NoPublish,
-    [switch]$Force
+    [switch]$Force,
+    [switch]$Sequential     # build 32-bit, then 64-bit (default: both in parallel)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -235,9 +242,41 @@ if ($existingRelease -and -not $NoPublish -and -not $Force) {
 
 $results  = @()
 $failures = @()
-foreach ($arch in '32', '64') {
-    try { $results += Build-Arch $arch }
-    catch { $failures += "$arch-bit: $($_.Exception.Message)"; Write-Error $_ -ErrorAction Continue }
+if ($Sequential) {
+    foreach ($arch in '32', '64') {
+        try { $results += Build-Arch $arch }
+        catch { $failures += "$arch-bit: $($_.Exception.Message)"; Write-Error $_ -ErrorAction Continue }
+    }
+} else {
+    # both architectures in parallel, one background job (separate process) each.
+    # Jobs do not see this script's functions, so their source is passed as text.
+    # This code is not for the faint-hearted but reduces build time from 102s to 62s on my system.
+    $fnBuild  = "function Build-Arch {`n" + ${function:Build-Arch}.ToString() + "`n}"
+    $fnInvoke = "function Invoke-Tool {`n" + ${function:Invoke-Tool}.ToString() + "`n}"
+    $jobs = foreach ($arch in '32', '64') {
+        Start-Job -Name "build$arch" -ArgumentList $arch, $ver, $ZipPath, $root, $work, $dist, $7z, $iscc, $etf, $githubOnly, $fnBuild, $fnInvoke -ScriptBlock {
+            param($arch, $ver, $ZipPath, $root, $work, $dist, $7z, $iscc, $etf, $githubOnly, $fnBuild, $fnInvoke)
+            $ErrorActionPreference = 'Stop'
+            Invoke-Expression $fnInvoke
+            Invoke-Expression $fnBuild
+            # transcript keeps everything the build prints, one log per architecture
+            Start-Transcript -Path (Join-Path $work "build_$arch.log") -Force | Out-Null
+            try { Build-Arch $arch }
+            finally { Stop-Transcript | Out-Null }
+        }
+    }
+    $jobs | Wait-Job | Out-Null
+    foreach ($j in $jobs) {
+        $arch = $j.Name -replace '^build', ''
+        if ($j.State -eq 'Completed') {
+            $results += @(Receive-Job $j | Where-Object { $_ -is [pscustomobject] })
+        } else {
+            $failures += "$arch-bit: $($j.ChildJobs[0].JobStateInfo.Reason.Message)"
+        }
+        Write-Host "`n===== build output $arch-bit (work\build_$arch.log) ====="
+        Get-Content (Join-Path $work "build_$arch.log") -ErrorAction SilentlyContinue | Out-Host
+        Remove-Job $j
+    }
 }
 
 if ($failures.Count -gt 0) {
