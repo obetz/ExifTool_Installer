@@ -18,7 +18,7 @@
   exiftool_latest_version.txt is only a pointer for a legacy web site, but not in the release
 
 .PARAMETER Repo
-  Target repository as owner/name, e.g. "obetz/exiftool-installer". Required unless -NoPublish.
+  Target repository as owner/name, e.g. "foobar/exiftool-installer". Required unless -NoPublish.
 
 .PARAMETER ZipPath
   Use this upstream source ZIP instead of downloading the latest tag.
@@ -48,7 +48,7 @@ $iscc  = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' # todo check V7
 $etf   = 'exiftool_files'           # hard coded in the exiftool.exe launcher
 $api   = 'https://api.github.com'
 
-# files that are only in the GitHub archive, not in exiftool.org download
+# we remove files that are only in the GitHub archive, not in exiftool.org download
 $githubOnly = @(
     'html\makernote_types.html', 'html\exiftool_pod.pdf', 'html\PhilHarveyInterview.pdf',
     'html\ExifTool.pdf', 'html\models.html', 'html\sample_images.html', 'html\Shift.pdf',

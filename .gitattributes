@@ -1,0 +1,15 @@
+# Release archives: GitHub builds a "Source code (zip/tar.gz)" for every release
+# from the tagged commit with git archive. Only the README and the license files
+# are included there; build scripts and inputs stay out of those snapshots.
+* export-ignore
+README.md -export-ignore
+LICENSE* -export-ignore
+
+# Binaries must never be treated as text (no line-ending conversion, no diffs)
+*.exe binary
+*.zip binary
+
+# Windows scripts keep CRLF line endings in the working tree
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
