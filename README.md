@@ -39,7 +39,11 @@ The script will:
 2. merge it with the pre-built Perl environment (excluding a few files only in Phil's GitHub package)
 3. run ExifTool's selftest, and stop if any test fails (check log in `work\`),
 4. build the ZIPs and installers with Inno Setup
-5. upload them as a release (requires a GitHub fine-grained personal access token in the EXIFTOOL_RELEASE_TOKEN environment variable)
+5. upload them as a new **draft** release, with the notes for this version taken from the 'Changes' file in the upstream ExifTool download
+
+Remarks
+* the upload requires a GitHub fine-grained personal access token in the EXIFTOOL_RELEASE_TOKEN environment variable
+* The draft is visible only to the repository owner, needs review and publish action
 
 The build folders:
 

@@ -81,14 +81,41 @@ function Invoke-GitHub {
     Invoke-RestMethod @p
 }
 
-# returns the release object for a tag, or $null if there is none
+# returns the release object for a tag, or $null if there is none.
+# The tag lookup does not return drafts, so on 404 the release list is searched too.
 function Get-Release {
     param([string]$Tag)
-    try { Invoke-GitHub -Method GET -Uri "$api/repos/$Repo/releases/tags/$Tag" }
+    try { return Invoke-GitHub -Method GET -Uri "$api/repos/$Repo/releases/tags/$Tag" }
     catch {
-        if ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404) { return $null }
-        throw
+        if (-not ($_.Exception.Response -and [int]$_.Exception.Response.StatusCode -eq 404)) { throw }
     }
+    $list = Invoke-GitHub -Method GET -Uri "$api/repos/$Repo/releases?per_page=30"
+    return $list | Where-Object { $_.tag_name -eq $Tag } | Select-Object -First 1
+}
+
+# Returns the notes for one version from the upstream Changes file, as Markdown,
+# or $null if the section is not found. Reads the file from the ZIP without unpacking.
+function Get-UpstreamNotes {
+    param([string]$Zip, [string]$Version)
+    $text = (& $7z e -so $Zip "exiftool-$Version/Changes" 2>$null) -join "`n"
+    $lines = $text -split "`r?`n"
+    $start = -1
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i] -match ('- Version ' + [regex]::Escape($Version) + '\s*$')) { $start = $i + 1; break }
+    }
+    if ($start -lt 0) { return $null }
+
+    $out = @()
+    for ($i = $start; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i].TrimEnd()
+        if ($l -match '^\S.*- Version \d') { break }     # next version header
+        if ($l -match '^  - (.*)$')        { $out += "- $($Matches[1])" }
+        elseif ($l -match '^    (\S.*)$') { $out += "  $($Matches[1])" }  # continuation line
+        else                               { $out += $l }
+    }
+    $notes = ($out -join "`n").Trim()
+    if (-not $notes) { return $null }
+    return $notes
 }
 
 function Build-Arch {
@@ -187,11 +214,22 @@ if (-not $m.Success) { throw "No exiftool-x.xx directory found in $ZipPath" }
 $ver = $m.Groups[1].Value
 Write-Host "Upstream ExifTool version: $ver"
 
+# release body: the upstream notes for this version, if found
+$intro = "Windows packages for ExifTool $ver (32 and 64 bit). Upstream: https://exiftool.org/"
+$notes = Get-UpstreamNotes -Zip $ZipPath -Version $ver
+if ($notes) {
+    $releaseBody = "$intro`n`n$notes"
+} else {
+    Write-Warning "No notes for $ver found in the upstream Changes file; using the standard text."
+    $releaseBody = $intro
+}
+
 # is the release already there? (read-only check, only when we know the repo)
 $existingRelease = $null
 if ($Repo -and $token) { $existingRelease = Get-Release "v$ver" }
 if ($existingRelease -and -not $NoPublish -and -not $Force) {
-    Write-Host "Release v$ver already exists. Nothing to do (use -Force to replace its assets)."
+    $state = if ($existingRelease.draft) { 'is a draft (publish it on GitHub)' } else { 'exists' }
+    Write-Host "Release v$ver $state. Nothing to do (use -Force to replace its assets)."
     exit 0
 }
 
@@ -231,10 +269,12 @@ if ($existingRelease) {
         }
     }
 } else {
+    # created as a draft: nothing is public until it is published in the GitHub web UI
     $rel = Invoke-GitHub -Method POST -Uri "$api/repos/$Repo/releases" -Body @{
         tag_name = "v$ver"
         name     = "ExifTool $ver"
-        body     = "Windows packages for ExifTool $ver (32 and 64 bit). Upstream: https://exiftool.org/"
+        body     = $releaseBody
+        draft    = $true
     }
 }
 
@@ -244,4 +284,9 @@ foreach ($f in $assets) {
     Write-Host "Uploading $leaf"
     Invoke-GitHub -Method POST -Uri ($uploadBase + '?name=' + [uri]::EscapeDataString($leaf)) -InFile $f | Out-Null
 }
-Write-Host "`nPublished v$ver to $Repo."
+if ($rel.draft) {
+    Write-Host "`nDraft v$ver is ready in $Repo. Review the notes and assets, then publish it here:"
+} else {
+    Write-Host "`nAssets of v$ver replaced in $Repo (release was already published):"
+}
+Write-Host "  $($rel.html_url)"
